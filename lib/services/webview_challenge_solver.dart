@@ -191,21 +191,72 @@ class WebviewChallengeSolver {
   // MOBILE: HeadlessInAppWebView (invisible, automatic)
   // ------------------------------------------------------------------
 
-  /// Decides whether an onLoadStop may complete the solve. Only a real page
-  /// with captured HTML counts — a loadStop on a page that is still loading
-  /// (null/empty HTML) must NOT complete, or the poll loop below would be
-  /// dead and the solve would return null even though the challenge had
-  /// already been cleared. See the Android log regression this guards.
-  @visibleForTesting
-  static bool shouldCompleteFromLoadStop(String title, String? capturedHtml) =>
-      isUsableHtml(capturedHtml) &&
-      !isChallengePage(title: title, bodySnippet: '');
+  /// Use the mobile plugin's named `source` parameter here. The desktop
+  /// plugin has a differently named method and takes a positional argument.
+  /// A null result means the caller must keep waiting for a usable page.
+  static Future<String?> captureMobileHtml(
+    InAppWebViewController controller, {
+    Duration settleDelay = const Duration(seconds: 2),
+    VoidCallback? onInteractionRequired,
+  }) async {
+    final ready =
+        await controller.evaluateJavascript(source: 'document.readyState');
+    if (ready != 'complete') return null;
+
+    // Late content or a redirect can arrive during this delay. Read the
+    // title, body and HTML together so they all describe the same document.
+    await Future.delayed(settleDelay);
+    final page = await controller.evaluateJavascript(source: """
+      document.readyState === 'complete' && document.body
+        ? [document.title, document.body.innerHTML.slice(0, 3000),
+           document.documentElement.outerHTML]
+        : null
+    """);
+    if (page case [String title, String bodySnippet, String html]) {
+      if (title.isEmpty && bodySnippet.isEmpty) return null;
+      if (looksLikeLoadError(title, bodySnippet)) return null;
+      if (isChallengePage(title: title, bodySnippet: bodySnippet)) {
+        if (hasInteractiveChallengeMarkers(bodySnippet)) {
+          onInteractionRequired?.call();
+        }
+        return null;
+      }
+      if (isUsableHtml(html)) return html;
+    }
+    return null;
+  }
 
   static Future<String?> _solveHeadless(String url, Duration timeout) async {
     HeadlessInAppWebView? headless;
+    Timer? poll;
+    final completer = Completer<String?>();
     try {
-      final completer = Completer<String?>();
-      final controllerHolder = Completer<InAppWebViewController>();
+      InAppWebViewController? controller;
+      var reading = false;
+
+      void finish(String? html) {
+        if (!completer.isCompleted) completer.complete(html);
+      }
+
+      // Some mobile navigations never fire onLoadStop. Both the timer and
+      // the callback must apply exactly the same checks, one read at a time.
+      Future<void> checkPage(InAppWebViewController view) async {
+        if (reading || completer.isCompleted) return;
+        reading = true;
+        try {
+          final html = await captureMobileHtml(
+            view,
+            onInteractionRequired: () => finish(null),
+          );
+          if (html != null) finish(html);
+        } on Exception catch (e) {
+          // A navigation may temporarily interrupt JavaScript evaluation.
+          _logger.debug('Mobile page read interrupted',
+              tag: 'ChallengeSolver', metadata: {'error': e.toString()});
+        } finally {
+          reading = false;
+        }
+      }
 
       headless = HeadlessInAppWebView(
         initialUrlRequest: URLRequest(url: WebUri(url)),
@@ -215,85 +266,38 @@ class WebviewChallengeSolver {
           incognito: false,
           clearCache: false,
         ),
-        onLoadStop: (controller, loadedUrl) async {
-          try {
-            final title = (await controller.getTitle()) ?? '';
-            final bodySnippet = (await _js(controller,
-                    "document.body ? document.body.innerHTML.slice(0, 3000) : ''")) ??
-                '';
-            _logger.debug('Headless load stopped',
-                tag: 'ChallengeSolver',
-                metadata: {'title': title, 'url': loadedUrl.toString()});
-            if (isChallengePage(title: title, bodySnippet: bodySnippet)) {
-              return; // challenge page; wait for next load
-            }
-            // Not ready yet (readyState != complete)? Just wait — the poll
-            // loop picks the page up. Never complete with null here: that
-            // used to kill the solve right after the challenge was cleared.
-            final html = await _captureHtml(controller);
-            if (shouldCompleteFromLoadStop(title, html) &&
-                !completer.isCompleted) {
-              completer.complete(html);
-            }
-          } catch (e) {
-            _logger.debug('Headless onLoadStop check failed',
-                tag: 'ChallengeSolver', metadata: {'error': e.toString()});
-          }
-        },
-        onWebViewCreated: (controller) {
-          if (!controllerHolder.isCompleted) {
-            controllerHolder.complete(controller);
+        onWebViewCreated: (view) => controller = view,
+        onLoadStop: (view, _) => checkPage(view),
+        onReceivedError: (_, request, error) {
+          // WKWebView can cancel an old navigation during a redirect.
+          if (request.isForMainFrame == true &&
+              error.type != WebResourceErrorType.CANCELLED) {
+            _logger.warning('Mobile page failed to load',
+                tag: 'ChallengeSolver', error: error.description);
+            finish(null);
           }
         },
       );
 
-      unawaited(headless.run());
-      final deadline = DateTime.now().add(timeout);
-      InAppWebViewController? controller;
-      while (DateTime.now().isBefore(deadline)) {
-        if (completer.isCompleted) break;
-        // Headless webviews can stop loading without an onLoadStop for the
-        // final page; also poll the controller directly.
-        try {
-          controller ??= await _waitForController(controllerHolder);
-          if (controller != null) {
-            final title = (await controller.getTitle()) ?? '';
-            if (title.isNotEmpty &&
-                !isChallengePage(title: title, bodySnippet: '')) {
-              final html = await _captureHtml(controller);
-              if (isUsableHtml(html) && !completer.isCompleted) {
-                completer.complete(html);
-              }
-            }
-          }
-        } catch (_) {}
-        await Future.delayed(const Duration(milliseconds: 1000));
-      }
-
-      // The only place the completer may complete with null: the deadline.
-      if (!completer.isCompleted) completer.complete(null);
-      return await completer.future;
+      poll = Timer.periodic(const Duration(seconds: 1), (_) {
+        final view = controller;
+        if (view != null) unawaited(checkPage(view));
+      });
+      return await headless
+          .run()
+          .then((_) => completer.future)
+          .timeout(timeout);
     } catch (e, st) {
       _logger.error('Headless challenge solver failed',
           tag: 'ChallengeSolver', error: e, stackTrace: st);
       return null;
     } finally {
+      poll?.cancel();
+      if (!completer.isCompleted) completer.complete(null);
       try {
         await headless?.dispose();
       } catch (_) {}
     }
-  }
-
-  static Future<InAppWebViewController?> _waitForController(
-      Completer<InAppWebViewController> completer) async {
-    if (completer.isCompleted) return await completer.future;
-    // Poll the completer without a typed onTimeout closure.
-    final deadline = DateTime.now().add(const Duration(seconds: 5));
-    while (DateTime.now().isBefore(deadline)) {
-      if (completer.isCompleted) return await completer.future;
-      await Future.delayed(const Duration(milliseconds: 200));
-    }
-    return null;
   }
 
   // ------------------------------------------------------------------
@@ -500,29 +504,14 @@ class WebviewChallengeSolver {
     } catch (_) {}
   }
 
-  // ------------------------------------------------------------------
-  // SHARED HELPERS
-  // ------------------------------------------------------------------
-
-  /// Captures outerHTML once the document is complete and settled.
-  static Future<String?> _captureHtml(dynamic controllerOrWebview) async {
-    final ready = await _js(controllerOrWebview, "document.readyState") ?? '';
-    if (ready != 'complete') return null;
-    // Settle delay so late XHR content lands in the DOM.
-    await Future.delayed(const Duration(milliseconds: 2000));
-    final html =
-        await _js(controllerOrWebview, "document.documentElement.outerHTML");
-    return html;
-  }
-
-  /// Evaluates JS and decodes the result, handling JSON-encoded bridges.
-  static Future<String?> _js(dynamic view, String script) async {
+  /// Evaluates JS with the desktop plugin and decodes JSON-encoded results.
+  static Future<String?> _js(
+      desktop_webview.Webview view, String script) async {
     try {
       final result = await view.evaluateJavaScript(script);
       if (result == null) return null;
       var s = result.toString();
       if (s == 'null') return null;
-      // WebKit and inappwebview bridges may return strings JSON-encoded.
       if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
         try {
           final decoded = json.decode(s);

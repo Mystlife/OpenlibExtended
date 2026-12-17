@@ -30,7 +30,6 @@ class ChallengeSolverPage extends StatefulWidget {
 
 class _ChallengeSolverPageState extends State<ChallengeSolverPage> {
   final AppLogger _logger = AppLogger();
-  InAppWebViewController? _controller;
   Timer? _pollTimer;
   bool _done = false;
 
@@ -40,51 +39,29 @@ class _ChallengeSolverPageState extends State<ChallengeSolverPage> {
     super.dispose();
   }
 
-  void _startPolling() {
-    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
-      if (_done || !mounted) return;
-      final controller = _controller;
-      if (controller == null) return;
-
+  void _startPolling(InAppWebViewController controller) {
+    _pollTimer?.cancel();
+    var reading = false;
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
+      if (_done || !mounted || reading) return;
+      reading = true;
       try {
-        final title = (await controller.getTitle()) ?? '';
-        final bodySnippet = (await controller.evaluateJavascript(
-                source:
-                    "document.body ? document.body.innerHTML.slice(0, 3000) : ''"))
-            ?.toString() ?? '';
+        final html = await WebviewChallengeSolver.captureMobileHtml(controller);
+        if (html == null || !mounted || !timer.isActive || _done) return;
+        if (ModalRoute.of(context)?.isCurrent != true) return;
 
-        if (title.isEmpty && bodySnippet.isEmpty) return;
-
-        if (WebviewChallengeSolver.isChallengePage(
-            title: title, bodySnippet: bodySnippet)) {
-          _logger.debug('Challenge still active (solver page)',
-              tag: 'ChallengeSolver', metadata: {'title': title});
-          return;
-        }
-
-        final ready =
-            (await controller.evaluateJavascript(source: "document.readyState"))
-                ?.toString() ?? '';
-        if (ready != 'complete') return;
-
-        // Settle so late XHR content lands in the DOM.
-        await Future.delayed(const Duration(milliseconds: 2000));
-        if (_done || !mounted) return;
-
-        final html = (await controller.evaluateJavascript(
-                source: "document.documentElement.outerHTML"))
-            ?.toString() ?? '';
-        if (html.isNotEmpty) {
-          _done = true;
-          ChallengeHtmlCache.store(widget.url, html);
-          _logger.info('Solver page captured HTML',
-              tag: 'ChallengeSolver',
-              metadata: {'url': widget.url, 'length': html.length});
-          _pollTimer?.cancel();
-          if (mounted) Navigator.pop(context, true);
-        }
-      } catch (_) {
-        // webview might be mid-navigation; keep polling
+        _done = true;
+        timer.cancel();
+        ChallengeHtmlCache.store(widget.url, html);
+        _logger.info('Solver page captured HTML',
+            tag: 'ChallengeSolver',
+            metadata: {'url': widget.url, 'length': html.length});
+        Navigator.pop(context, true);
+      } on Exception catch (e) {
+        _logger.debug('Visible page read interrupted',
+            tag: 'ChallengeSolver', metadata: {'error': e.toString()});
+      } finally {
+        reading = false;
       }
     });
   }
@@ -101,10 +78,7 @@ class _ChallengeSolverPageState extends State<ChallengeSolverPage> {
             javaScriptEnabled: true,
             supportZoom: false,
           ),
-          onWebViewCreated: (controller) {
-            _controller = controller;
-            _startPolling();
-          },
+          onWebViewCreated: _startPolling,
         ),
       ),
     );

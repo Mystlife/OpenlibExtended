@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 // Package imports:
 import 'package:desktop_webview_window/desktop_webview_window.dart'
     as desktop_webview;
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 // Project imports:
 import 'package:openlib/services/challenge_html_cache.dart';
@@ -19,6 +20,34 @@ import 'package:openlib/services/webview_challenge_solver.dart';
 
 /// A page long enough for the solver to accept it.
 final _usableHtml = '<html>${'results ' * 200}</html>';
+
+/// Model the mobile plugin's named-argument API.
+class _FakeMobileController implements InAppWebViewController {
+  String readyState = 'complete';
+  String title = 'Search results';
+  String body = '<div>Books</div>';
+  String? html = _usableHtml;
+  int snapshots = 0;
+  bool navigating = false;
+
+  @override
+  Future<dynamic> evaluateJavascript({
+    required String source,
+    ContentWorld? contentWorld,
+  }) async {
+    if (source == 'document.readyState') return readyState;
+    expect(source, contains('document.readyState'));
+    expect(source, contains('document.title'));
+    expect(source, contains('document.body.innerHTML'));
+    expect(source, contains('document.documentElement.outerHTML'));
+    snapshots++;
+    if (navigating) return null;
+    return [title, body, html];
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 /// A Webview that answers the solver's polls from mutable fields.
 class _FakeWebview implements desktop_webview.Webview {
@@ -160,41 +189,62 @@ void main() {
     });
   });
 
-  // Regression from an Android field log: the challenge had been
-  // cleared (title = real page) but the page was not done loading, so
-  // onLoadStop completed the solve with null and killed the poll loop.
-  // A loadStop may only complete with real captured HTML in hand.
-  group('loadStop race regression', () {
-    test('real title but empty HTML must not complete', () {
-      expect(
-          WebviewChallengeSolver.shouldCompleteFromLoadStop(
-              'harry potter - Search - Anna’s Archive', null),
-          isFalse);
-      expect(
-          WebviewChallengeSolver.shouldCompleteFromLoadStop(
-              'harry potter - Search - Anna’s Archive', ''),
-          isFalse);
+  group('mobile page capture', () {
+    late _FakeMobileController view;
+
+    setUp(() => view = _FakeMobileController());
+
+    Future<String?> capture() => WebviewChallengeSolver.captureMobileHtml(
+          view,
+          settleDelay: Duration.zero,
+        );
+
+    test('reads a complete page using the mobile JavaScript API', () async {
+      expect(await capture(), _usableHtml);
+      expect(view.snapshots, 1);
     });
 
-    test('challenge title with HTML must not complete', () {
-      expect(
-          WebviewChallengeSolver.shouldCompleteFromLoadStop(
-              'DDoS-Guard', '<html>challenge page</html>'),
-          isFalse);
+    test('a premature loadStop can be retried after rendering', () async {
+      view.readyState = 'loading';
+      expect(await capture(), isNull);
+      expect(view.snapshots, 0);
+
+      view.readyState = 'complete';
+      expect(await capture(), _usableHtml);
     });
 
-    test('real title with captured HTML completes', () {
-      expect(
-          WebviewChallengeSolver.shouldCompleteFromLoadStop(
-              'harry potter - Search - Anna’s Archive', _usableHtml),
-          isTrue);
+    test('a navigation during the settle delay invalidates the read', () async {
+      view.navigating = true;
+      expect(await capture(), isNull);
     });
 
-    test('a redirect stub is not a solved page', () {
-      expect(
-          WebviewChallengeSolver.shouldCompleteFromLoadStop(
-              'Redirecting...', '<html><body>Redirecting</body></html>'),
-          isFalse);
+    test('missing HTML or a redirect stub cannot complete a solve', () async {
+      for (final html in [null, '', '<html>Redirecting</html>']) {
+        view.html = html;
+        expect(await capture(), isNull);
+      }
+    });
+
+    test('a challenge title or browser error cannot be cached as results',
+        () async {
+      view.title = 'DDoS-Guard';
+      expect(await capture(), isNull);
+      view.title = 'Search results';
+      view.body = '<div>ERR_NAME_NOT_RESOLVED</div>';
+      expect(await capture(), isNull);
+    });
+
+    test('an interactive check with a normal title requires the visible page',
+        () async {
+      view.body = '<div class="cf-turnstile"></div>';
+      var needsUser = false;
+      final html = await WebviewChallengeSolver.captureMobileHtml(
+        view,
+        settleDelay: Duration.zero,
+        onInteractionRequired: () => needsUser = true,
+      );
+      expect(html, isNull);
+      expect(needsUser, isTrue);
     });
   });
 
