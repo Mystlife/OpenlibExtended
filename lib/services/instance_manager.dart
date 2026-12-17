@@ -273,4 +273,11 @@ class InstanceManager {
           tag: 'InstanceManager', error: e);
     }
   }
+
+  /// A deliberate retry should not be swallowed by the failed-fetch timer.
+  Future<void> retryMissingCatalogue() async {
+    if (!_catalogue.lastFetchSucceeded) {
+      await _catalogue.fetchAll(force: true);
+    }
+  }
 }

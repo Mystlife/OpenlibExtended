@@ -20,24 +20,27 @@ import 'package:dio/dio.dart';
 import 'package:openlib/core/sources.dart';
 import 'package:openlib/services/preference_store.dart';
 import 'package:openlib/services/slum_catalogue.dart';
+import 'package:openlib/services/instance_manager.dart' show InstanceManager;
 
 String _fixture(String name) => File('test/fixtures/$name').readAsStringSync();
 
-/// Fails every request so fetchAll must rely on the restored cache.
-Dio _offlineDio() {
-  final dio = Dio();
-  dio.httpClientAdapter = _UnavailableAdapter();
-  return dio;
-}
+Dio _offlineDio() => Dio()..httpClientAdapter = _CatalogueAdapter();
 
-class _UnavailableAdapter implements HttpClientAdapter {
+/// Starts offline. When online, serves the captured pages for each service.
+class _CatalogueAdapter implements HttpClientAdapter {
+  bool online = false;
+  final requests = <String>[];
+
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    return ResponseBody.fromString('', 503);
+    final page = options.uri.pathSegments.last;
+    requests.add(page);
+    if (!online) return ResponseBody.fromString('', 503);
+    return ResponseBody.fromString(_fixture('slum_$page'), 200);
   }
 
   @override
@@ -207,7 +210,80 @@ void main() {
     });
   });
 
+  group('concurrent catalogue reads', () {
+    const pages = ['libgen.html', 'zlibrary.html', 'other.html'];
+    late _CatalogueAdapter adapter;
+    late SlumCatalogue catalogue;
+
+    setUp(() {
+      adapter = _CatalogueAdapter();
+      catalogue = SlumCatalogue(dio: Dio()..httpClientAdapter = adapter);
+    });
+
+    test('startup, search and refresh share one request per page', () async {
+      adapter.online = true;
+      final startup = catalogue.fetchAll();
+      final sections = await Future.wait([
+        catalogue.sites(MirrorService.libgen),
+        catalogue.sites(MirrorService.zlibrary),
+        catalogue.sites(MirrorService.welib),
+        catalogue.sites(MirrorService.welib, force: true),
+      ]);
+
+      expect(sections, everyElement(isNotEmpty));
+      expect(sections.first, (await startup)[MirrorService.libgen]);
+      expect(adapter.requests, unorderedEquals(pages));
+
+      await catalogue.fetchAll();
+      expect(adapter.requests, unorderedEquals(pages));
+      await catalogue.fetchAll(force: true);
+      expect(adapter.requests, unorderedEquals([...pages, ...pages]));
+    });
+
+    test('a failed request is throttled but a forced retry recovers', () async {
+      await Future.wait(
+          [catalogue.fetchAll(), catalogue.fetchAll(force: true)]);
+      expect(catalogue.lastFetchSucceeded, isFalse);
+      adapter.online = true;
+      expect(await catalogue.sites(MirrorService.libgen), isEmpty);
+      expect(adapter.requests, unorderedEquals(pages));
+
+      expect(
+          await catalogue.sites(MirrorService.libgen, force: true), isNotEmpty);
+      expect(catalogue.lastFetchSucceeded, isTrue);
+      expect(adapter.requests, unorderedEquals([...pages, ...pages]));
+    });
+
+    test('a manual retry refreshes a missing list and lets search join',
+        () async {
+      final manager = InstanceManager.forTest(catalogue: catalogue);
+      expect(await manager.enabledUrls(MirrorService.welib), isEmpty);
+      adapter.online = true;
+      final retry = manager.retryMissingCatalogue();
+      expect(await manager.enabledUrls(MirrorService.welib), isNotEmpty);
+      await retry;
+      await manager.retryMissingCatalogue();
+      expect(adapter.requests, unorderedEquals([...pages, ...pages]));
+    });
+  });
+
   group('persisted cache', () {
+    test('an offline search before startup restore keeps saved mirrors',
+        () async {
+      final store = MemoryPreferenceStore();
+      await store.write(
+          'slum_catalogue_cache_v2',
+          jsonEncode({
+            'libgen': [_siteJson('saved.example')],
+          }));
+      final catalogue = SlumCatalogue(store: store, dio: _offlineDio());
+
+      final sites = await catalogue.sites(MirrorService.libgen);
+      expect(sites.single.host, 'saved.example');
+      expect(
+          store.snapshot['slum_catalogue_cache_v2'], contains('saved.example'));
+    });
+
     test("migrates v1 mirrors except Anna's Archive and writes v2", () async {
       final store = MemoryPreferenceStore();
       await store.write('slum_catalogue_cache', jsonEncode({

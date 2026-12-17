@@ -91,6 +91,8 @@ class SlumCatalogue {
 
   Map<MirrorService, List<SlumSite>> _cache = {};
   DateTime? _fetchedAt;
+  Future<Map<MirrorService, List<SlumSite>>>? _inFlight;
+  late final Future<void> _restored = _restoreFromStore();
 
   /// When the last fetch attempt started. Used to throttle retries after
   /// a fetch that produced nothing at all.
@@ -128,18 +130,30 @@ class SlumCatalogue {
   /// the empty list for the whole [ttl]. Retries are throttled by
   /// [_retryAfterFailedFetch] instead, and a "Try Again"/refresh passes
   /// `force: true`.
-  Future<Map<MirrorService, List<SlumSite>>> fetchAll(
-      {bool force = false}) async {
-    if (!force && _isFresh) return _cache;
+  Future<Map<MirrorService, List<SlumSite>>> fetchAll({bool force = false}) {
+    // Startup, search and the mirror settings sections can all race. Even a
+    // forced refresh joins a running request before consulting the retry timer.
+    final pending = _inFlight;
+    if (pending != null) return pending;
+    if (!force && _isFresh) return Future.value(_cache);
 
     final nothingKnown = _cache.values.every((sites) => sites.isEmpty);
     if (!force &&
         nothingKnown &&
         _lastAttemptAt != null &&
         DateTime.now().difference(_lastAttemptAt!) < _retryAfterFailedFetch) {
-      return _cache;
+      return Future.value(_cache);
     }
     _lastAttemptAt = DateTime.now();
+    return _inFlight = _refresh().whenComplete(() {
+      _inFlight = null;
+    });
+  }
+
+  Future<Map<MirrorService, List<SlumSite>>> _refresh() async {
+    // A search may start before the delayed startup refresh. Recover its
+    // fallback first so a network failure cannot overwrite the saved list.
+    await restore();
 
     final active = MirrorService.values
         .where(isMirrorServiceEnabled)
@@ -168,7 +182,7 @@ class SlumCatalogue {
     final gotAnything = merged.values.any((sites) => sites.isNotEmpty);
     _lastFetchSucceeded = gotAnything;
     _fetchedAt = gotAnything ? DateTime.now() : null;
-    await _persist(merged);
+    if (gotAnything) await _persist(merged);
     return _cache;
   }
 
@@ -243,7 +257,9 @@ class SlumCatalogue {
   /// and WeLib mirrors during a SLUM outage, then is migrated to v2.
   /// Anna's Archive entries are dropped: v1 cached file servers that
   /// now answer "Link expired" (#124).
-  Future<void> restore() async {
+  Future<void> restore() => _restored;
+
+  Future<void> _restoreFromStore() async {
     final store = _store;
     if (store == null) return;
     try {
