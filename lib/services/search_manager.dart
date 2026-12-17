@@ -18,16 +18,23 @@ import 'package:openlib/services/database.dart';
 import 'package:openlib/services/diamwall_solver.dart';
 import 'package:openlib/services/instance_manager.dart';
 import 'package:openlib/services/logger.dart';
+import 'package:openlib/services/network_error.dart';
+import 'package:openlib/services/open_library_search.dart';
 import 'package:openlib/services/webview_challenge_solver.dart';
 
 /// One searchable catalog the app can query.
-enum SearchProviderId { annasArchive, libgen, zlibrary, welib }
+enum SearchProviderId { annasArchive, libgen, zlibrary, welib, openLibrary }
 
 /// Whether [id] is a source this build offers. Anna's Archive stays in
 /// the tree but is excluded from search, preferences and UI while
 /// [annasArchiveEnabled] is false.
 bool isSearchProviderSupported(SearchProviderId id) =>
     id != SearchProviderId.annasArchive || annasArchiveEnabled;
+
+// Open Library links to catalogue records in the browser. Only send a
+// query there when the user explicitly selects it, including after upgrades.
+bool _isAutomaticSource(SearchProviderId id) =>
+    isSearchProviderSupported(id) && id != SearchProviderId.openLibrary;
 
 /// A source of [BookData] results. Implementations own their fetching,
 /// parsing and error handling - the manager merges whatever comes back.
@@ -41,6 +48,55 @@ abstract class SearchProvider {
   /// Runs a search. Must return [] when nothing matches; throws when the
   /// provider is unreachable. A throw is contained by the manager.
   Future<List<BookData>> search(SearchQuery query);
+}
+
+/// Keep the list-only API for callers of Z-Library and WeLib that tolerate
+/// outages. The manager needs the distinction between an outage and no hits.
+abstract class _BestEffortProvider implements SearchProvider {
+  Future<List<BookData>> searchWithErrors(SearchQuery query);
+
+  @override
+  Future<List<BookData>> search(SearchQuery query) async {
+    try {
+      return await searchWithErrors(query);
+    } on NetworkError {
+      return const [];
+    }
+  }
+}
+
+/// One search can see a mix of failed connections and valid empty pages.
+/// Only report an outage if no mirror returned a usable search page.
+class _MirrorAttempts {
+  bool receivedPage = false;
+  bool _tlsFailed = false;
+
+  void failed(Object error) {
+    _tlsFailed |= NetworkError.isTlsFailure(error);
+  }
+
+  // An HTTP 200 can still be a blank response, a verification screen or
+  // an error page. Only inspect this when the parser found no books.
+  void checkEmptyPage(String html) {
+    if (receivedPage || html.trim().isEmpty) return;
+    final document = html_parser.parse(html);
+    final title = document.querySelector('title')?.text ?? '';
+    final body = document.body?.innerHtml ?? '';
+    final snippet = body.length > 3000 ? body.substring(0, 3000) : body;
+    if (body.trim().isEmpty ||
+        WebviewChallengeSolver.isChallengePage(
+            title: title, bodySnippet: snippet) ||
+        WebviewChallengeSolver.looksLikeLoadError(title, snippet)) {
+      return;
+    }
+    receivedPage = true;
+  }
+
+  List<BookData> finish() {
+    if (receivedPage) return const [];
+    if (_tlsFailed) throw NetworkError.secureConnectionFailed();
+    throw NetworkError.searchUnavailable();
+  }
 }
 
 /// The filters the results page collects, in provider-neutral form.
@@ -307,12 +363,10 @@ class LibgenProvider implements SearchProvider {
         _mirrors ?? await InstanceManager().enabledUrls(MirrorService.libgen);
 
     if (mirrors.isEmpty) {
-      // Every libgen mirror SLUM knows is DOWN (or switched off by the
-      // user). The contract is to never touch a down host, so this ends
-      // here instead of throwing against a dead address.
+      // The list can be unavailable or every host may be down or disabled.
       _logger.warning('No attemptable libgen mirror; not searching',
           tag: 'LibgenProvider');
-      return const [];
+      throw NetworkError.searchUnavailable();
     }
 
     _logger.info('Searching Library Genesis', tag: 'LibgenProvider', metadata: {
@@ -321,6 +375,7 @@ class LibgenProvider implements SearchProvider {
       'mirrors': mirrors.length,
     });
 
+    final attempts = _MirrorAttempts();
     Object? lastError;
     for (final mirror in mirrors) {
       try {
@@ -331,11 +386,17 @@ class LibgenProvider implements SearchProvider {
               metadata: {'mirror': mirror, 'status': response.statusCode});
           continue;
         }
-        final books = parseResults(response.data.toString(), mirror);
+        final html = response.data.toString();
+        final books = parseResults(html, mirror);
+        if (books.isEmpty) {
+          attempts.checkEmptyPage(html);
+          if (!attempts.receivedPage) continue;
+        }
         _logger.info('Libgen search returned ${books.length} books',
             tag: 'LibgenProvider', metadata: {'mirror': mirror});
         return books;
       } catch (e) {
+        attempts.failed(e);
         lastError = e;
         _logger.warning('Libgen mirror failed, trying next',
             tag: 'LibgenProvider', error: e, metadata: {'mirror': mirror});
@@ -343,7 +404,7 @@ class LibgenProvider implements SearchProvider {
     }
     _logger.error('All libgen mirrors failed',
         tag: 'LibgenProvider', error: lastError);
-    throw Exception('Library Genesis unreachable: $lastError');
+    return attempts.finish();
   }
 }
 
@@ -368,7 +429,7 @@ class ZlibraryDownload {
 /// provider solves the 503 challenge headlessly (no webview) before
 /// parsing results. It still yields an empty result when every mirror
 /// fails instead of failing the whole search.
-class ZlibraryProvider implements SearchProvider {
+class ZlibraryProvider extends _BestEffortProvider {
   ZlibraryProvider({Dio? dio, List<String>? mirrors})
       : _dio = dio ??
             createDioWithLogging(
@@ -408,8 +469,9 @@ class ZlibraryProvider implements SearchProvider {
   String get displayName => 'Z-Library';
 
   @override
-  Future<List<BookData>> search(SearchQuery query) async {
+  Future<List<BookData>> searchWithErrors(SearchQuery query) async {
     final mirrors = _mirrors ?? await _resolveMirrors();
+    final attempts = _MirrorAttempts();
 
     _logger.info('Searching Z-Library', tag: 'ZlibraryProvider', metadata: {
       'query': query.text,
@@ -456,6 +518,7 @@ class ZlibraryProvider implements SearchProvider {
                 headers: {'Cookie': cookieHeader},
               );
             } catch (e) {
+              attempts.failed(e);
               _logger.warning('Request failed after solving the challenge',
                   tag: 'ZlibraryProvider',
                   error: e,
@@ -474,8 +537,14 @@ class ZlibraryProvider implements SearchProvider {
               metadata: {'mirror': mirror, 'status': response.statusCode});
           continue;
         }
-        final books =
-            parseResults(response.data.toString(), mirror).where((book) {
+        final html = response.data.toString();
+        final parsed = parseResults(html, mirror);
+        if (parsed.isEmpty) {
+          attempts.checkEmptyPage(html);
+          continue;
+        }
+        attempts.receivedPage = true;
+        final books = parsed.where((book) {
           if (!query.filtersEnabled) return true;
           final matchesLanguage = language == null ||
               bookLanguageName(book.info)?.toLowerCase() == language;
@@ -491,14 +560,13 @@ class ZlibraryProvider implements SearchProvider {
           return books;
         }
       } catch (e) {
+        attempts.failed(e);
         // Next mirror; Z-Library mirrors are unstable by nature.
         _logger.warning('Z-Library mirror failed, trying next',
             tag: 'ZlibraryProvider', error: e, metadata: {'mirror': mirror});
       }
     }
-    _logger.warning('All Z-Library mirrors failed for this search',
-        tag: 'ZlibraryProvider');
-    return const [];
+    return attempts.finish();
   }
 
   /// Parses a Z-Library results page. Public so tests can feed a
@@ -1007,7 +1075,7 @@ bool isWelibUrl(String? url) {
 /// public-server download page (`/slow_download/<id>/0/0`) need no
 /// browser - but Cloudflare fingerprints a plain HTTP client on some
 /// paths, so the solver path is kept as fallback there too.
-class WelibProvider implements SearchProvider {
+class WelibProvider extends _BestEffortProvider {
   WelibProvider({Dio? dio, List<String>? mirrors})
       : _dio = dio ??
             createDioWithLogging(
@@ -1035,28 +1103,25 @@ class WelibProvider implements SearchProvider {
       InstanceManager().enabledUrls(MirrorService.welib);
 
   @override
-  Future<List<BookData>> search(SearchQuery query) async {
+  Future<List<BookData>> searchWithErrors(SearchQuery query) async {
     final mirrors = _mirrors ?? await _resolveMirrors();
-    if (mirrors.isEmpty) {
-      _logger.warning('No attemptable WeLib mirror; not searching',
-          tag: 'WelibProvider');
-      return const [];
-    }
-
+    final attempts = _MirrorAttempts();
     for (final mirror in mirrors) {
       try {
-        final html = await _fetchHtml('$mirror/search${_queryString(query)}');
+        final html = (await _fetchPage('$mirror/search${_queryString(query)}',
+                searchAttempts: attempts))
+            .html;
         if (html == null) continue;
         final books = parseResults(html, mirror);
         if (books.isNotEmpty) return books;
+        attempts.checkEmptyPage(html);
       } catch (e) {
+        attempts.failed(e);
         _logger.warning('WeLib mirror failed, trying next',
             tag: 'WelibProvider', error: e, metadata: {'mirror': mirror});
       }
     }
-    _logger.warning('All WeLib mirrors failed for this search',
-        tag: 'WelibProvider');
-    return const [];
+    return attempts.finish();
   }
 
   /// GETs [url] and returns the body, clearing a Cloudflare challenge
@@ -1071,7 +1136,8 @@ class WelibProvider implements SearchProvider {
 
   /// [_fetchHtml] with the HTTP status kept, so a caller can tell a rate
   /// limit (429) apart from a page that simply carried no link.
-  Future<({String? html, int? status})> _fetchPage(String url) async {
+  Future<({String? html, int? status})> _fetchPage(String url,
+      {_MirrorAttempts? searchAttempts}) async {
     // A page the solver already captured in a real browser is the best
     // possible answer for exactly this URL - and skipping the request
     // avoids a fresh 403 round trip and another solve. (Same policy as
@@ -1089,6 +1155,7 @@ class WelibProvider implements SearchProvider {
     try {
       response = await _dio.get<String>(url, options: acceptAnyStatus);
     } catch (e) {
+      searchAttempts?.failed(e);
       _logger.warning('WeLib request failed', tag: 'WelibProvider', error: e);
       return (html: null, status: null);
     }
@@ -1414,6 +1481,9 @@ class WelibProvider implements SearchProvider {
 class SearchManagerResult {
   final List<BookData> books;
 
+  /// Present only if every attempted provider failed.
+  final NetworkError? failure;
+
   /// Display names of providers that threw; the UI can mention them while
   /// still showing the surviving results.
   final List<String> failedProviders;
@@ -1426,6 +1496,7 @@ class SearchManagerResult {
   const SearchManagerResult(
       {required this.books,
       required this.failedProviders,
+      this.failure,
       this.resultSource = ''});
 }
 
@@ -1439,6 +1510,7 @@ class SearchManager {
               LibgenProvider(),
               ZlibraryProvider(),
               WelibProvider(),
+              OpenLibrarySearch(),
               if (annasArchiveEnabled) AnnasArchiveProvider(),
             ];
 
@@ -1455,9 +1527,7 @@ class SearchManager {
   /// (Anna's Archive) are dropped; if none remain, all supported sources
   /// are enabled so an old AA-only install can still search.
   Future<Set<SearchProviderId>> enabledProviders() async {
-    final supported = SearchProviderId.values
-        .where(isSearchProviderSupported)
-        .toSet();
+    final supported = SearchProviderId.values.where(_isAutomaticSource).toSet();
     try {
       final stored = await _database.getPreference(_providerPrefsKey);
       final ids = (stored as String).split(',');
@@ -1474,7 +1544,7 @@ class SearchManager {
   }
 
   Future<void> setProviderEnabled(SearchProviderId id, bool enabled) async {
-    if (!isSearchProviderSupported(id)) return;
+    if (!_isAutomaticSource(id)) return;
     final current = await enabledProviders();
     if (enabled) {
       current.add(id);
@@ -1491,7 +1561,7 @@ class SearchManager {
   /// flow so a new release's providers are not silently disabled by an
   /// old install's saved toggles.
   Future<void> enableAllProviders() async {
-    final supported = SearchProviderId.values.where(isSearchProviderSupported);
+    final supported = SearchProviderId.values.where(_isAutomaticSource);
     await _database.savePreference(
         _providerPrefsKey, supported.map((p) => p.name).join(','));
   }
@@ -1523,6 +1593,7 @@ class SearchManager {
     });
     final books = <BookData>[];
     final failed = <String>[];
+    var tlsFailed = false;
     String resultSource = '';
     for (final provider in active) {
       logger.debug('Trying ${provider.displayName}', tag: 'SearchManager');
@@ -1530,6 +1601,7 @@ class SearchManager {
       if (outcome.error != null) {
         // Keep the website-check URL and recovery controls for an explicit source.
         if (query.source != null) throw outcome.error!;
+        tlsFailed |= NetworkError.isTlsFailure(outcome.error);
         failed.add(provider.displayName);
       } else {
         books.addAll(outcome.books);
@@ -1546,13 +1618,20 @@ class SearchManager {
     return SearchManagerResult(
         books: _dedupe(books),
         failedProviders: failed,
+        failure: failed.length != active.length
+            ? null
+            : tlsFailed
+                ? NetworkError.secureConnectionFailed()
+                : NetworkError.searchUnavailable(),
         resultSource: resultSource);
   }
 
   Future<_Outcome> _searchOne(
       SearchProvider provider, SearchQuery query, AppLogger logger) async {
     try {
-      final books = await provider.search(query);
+      final books = provider is _BestEffortProvider
+          ? await provider.searchWithErrors(query)
+          : await provider.search(query);
       logger.info('${provider.displayName} returned ${books.length} books',
           tag: 'SearchManager');
       // Stamp every result with its catalog so the UI can show where

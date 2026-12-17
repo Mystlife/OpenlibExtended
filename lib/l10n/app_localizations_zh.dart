@@ -50,6 +50,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get noDescriptionAvailable => '暂无描述';
 
   @override
+  String get secureConnectionFailed => '安全连接失败';
+
+  @override
+  String get secureConnectionHint => '无法验证网站身份。网络可能限制了访问。请检查设备的日期和时间，或选择其他来源。';
+
+  @override
+  String get searchSourcesUnavailable => '搜索不可用';
+
+  @override
+  String get searchSourcesHint => '所有来源均未能完成搜索。请在设置中检查已启用的镜像，或选择其他来源。';
+
+  @override
+  String get searchOpenLibrary => '在 Open Library 中搜索';
+
+  @override
+  String get openLibraryHint => 'Open Library 目录。点按书名即可在浏览器中打开图书详情。';
+
+  @override
   String get searchSource => '搜索来源';
 
   @override

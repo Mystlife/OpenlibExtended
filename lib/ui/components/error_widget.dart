@@ -17,16 +17,32 @@ import 'package:openlib/ui/challenge_solver_page.dart';
 import 'package:openlib/ui/components/ui_kit.dart';
 import 'package:openlib/ui/themes.dart';
 
+extension LocalizedNetworkError on NetworkError {
+  String titleFor(AppLocalizations l10n) => switch (type) {
+        NetworkErrorType.sslError => l10n.secureConnectionFailed,
+        NetworkErrorType.searchUnavailable => l10n.searchSourcesUnavailable,
+        _ => userMessage,
+      };
+
+  String solutionFor(AppLocalizations l10n) => switch (type) {
+        NetworkErrorType.sslError => l10n.secureConnectionHint,
+        NetworkErrorType.searchUnavailable => l10n.searchSourcesHint,
+        _ => solution,
+      };
+}
+
 class CustomErrorWidget extends StatelessWidget {
   final Object error;
   final StackTrace stackTrace;
   final VoidCallback? onRefresh;
+  final Widget? recoveryAction;
 
   CustomErrorWidget({
     super.key,
     required this.error,
     required this.stackTrace,
     this.onRefresh,
+    this.recoveryAction,
   }) {
     // Log the error for debugging
     final logger = AppLogger();
@@ -60,6 +76,7 @@ class CustomErrorWidget extends StatelessWidget {
                 _buildSolutionCard(context, networkError),
                 const SizedBox(height: 20),
                 if (onRefresh != null) _buildRefreshButton(context),
+                if (recoveryAction != null) recoveryAction!,
                 const SizedBox(height: 10),
                 if (networkError.rawResponseBody != null)
                   _buildShowDetailsButton(context, networkError),
@@ -105,6 +122,7 @@ class CustomErrorWidget extends StatelessWidget {
       case NetworkErrorType.timeout:
         return Icons.timer_off_rounded;
       case NetworkErrorType.serverUnavailable:
+      case NetworkErrorType.searchUnavailable:
         return Icons.cloud_off_rounded;
       case NetworkErrorType.rateLimited:
         return Icons.speed_rounded;
@@ -157,7 +175,7 @@ class CustomErrorWidget extends StatelessWidget {
     return Column(
       children: [
         Text(
-          networkError.userMessage,
+          networkError.titleFor(AppLocalizations.of(context)),
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.titleLarge?.copyWith(
                 fontWeight: FontWeight.w800,
@@ -199,7 +217,7 @@ class CustomErrorWidget extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           Text(
-            networkError.solution,
+            networkError.solutionFor(l10n),
             style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                   height: 1.5,
                   color: scheme.onSurface,
@@ -531,12 +549,15 @@ class ErrorSnackbar {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              networkError.userMessage,
+              networkError.titleFor(AppLocalizations.of(context)),
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 4),
             Text(
-              networkError.solution.split("\n").first,
+              networkError
+                  .solutionFor(AppLocalizations.of(context))
+                  .split("\n")
+                  .first,
               style: const TextStyle(fontSize: 12),
             ),
           ],

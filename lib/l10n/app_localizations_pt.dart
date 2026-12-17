@@ -54,6 +54,27 @@ class AppLocalizationsPt extends AppLocalizations {
   String get noDescriptionAvailable => 'Nenhuma descrição disponível';
 
   @override
+  String get secureConnectionFailed => 'Falha na conexão segura';
+
+  @override
+  String get secureConnectionHint =>
+      'Não foi possível verificar a identidade do site. A rede pode estar filtrando o acesso. Verifique a data e a hora do dispositivo ou escolha outra fonte.';
+
+  @override
+  String get searchSourcesUnavailable => 'Pesquisa indisponível';
+
+  @override
+  String get searchSourcesHint =>
+      'Nenhuma fonte conseguiu concluir a pesquisa. Verifique os espelhos ativos nas configurações ou escolha outra fonte.';
+
+  @override
+  String get searchOpenLibrary => 'Pesquisar na Open Library';
+
+  @override
+  String get openLibraryHint =>
+      'Catálogo da Open Library. Toque em um título para abrir a ficha no navegador.';
+
+  @override
   String get searchSource => 'Fonte de busca';
 
   @override

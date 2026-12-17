@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
 // Package imports:
+import 'package:dio/dio.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
@@ -17,6 +18,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:openlib/services/annas_archieve.dart';
 import 'package:openlib/services/database.dart';
 import 'package:openlib/services/logger.dart';
+import 'package:openlib/services/network_error.dart';
 import 'package:openlib/services/search_manager.dart';
 
 class _FakePathProvider extends PathProviderPlatform {
@@ -236,6 +238,132 @@ void main() {
   });
 
   group('SearchManager fan-out', () {
+    test('reports certificate failures when no mirror could answer', () async {
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          handler.reject(DioException(
+            requestOptions: options,
+            error: const HandshakeException('CERTIFICATE_VERIFY_FAILED'),
+          ));
+        }));
+      const mirrors = ['https://mirror.invalid'];
+      final manager = SearchManager(providers: [
+        LibgenProvider(dio: dio, mirrors: mirrors),
+        ZlibraryProvider(dio: dio, mirrors: mirrors),
+        WelibProvider(dio: dio, mirrors: mirrors),
+      ]);
+      await manager.enableAllProviders();
+      final result = await manager.search(const SearchQuery(text: 'Hugo'));
+      expect(result.books, isEmpty);
+      expect(result.failedProviders, ['Library Genesis', 'Z-Library', 'WeLib']);
+      expect(result.failure?.type, NetworkErrorType.sslError);
+      for (final source in [
+        SearchProviderId.libgen,
+        SearchProviderId.zlibrary,
+        SearchProviderId.welib,
+      ]) {
+        await expectLater(
+          manager.search(SearchQuery(text: 'Hugo', source: source)),
+          throwsA(isA<NetworkError>()
+              .having((e) => e.type, 'type', NetworkErrorType.sslError)),
+        );
+      }
+    });
+
+    test('no enabled mirrors is an outage, not an empty match', () async {
+      final manager = SearchManager(providers: [
+        LibgenProvider(mirrors: const []),
+        ZlibraryProvider(mirrors: const []),
+        WelibProvider(mirrors: const []),
+      ]);
+      await manager.enableAllProviders();
+      final result = await manager.search(const SearchQuery(text: 'Hugo'));
+      expect(result.failure?.type, NetworkErrorType.searchUnavailable);
+      expect(result.failedProviders, hasLength(3));
+    });
+
+    test('a valid empty search survives another source failing TLS', () async {
+      final manager = SearchManager(providers: [
+        _FakeProvider('libgen', [], error: const HandshakeException()),
+        _FakeProvider('zlibrary', []),
+      ]);
+      await manager.enableAllProviders();
+      final result = await manager.search(const SearchQuery(text: 'Hugo'));
+      expect(result.books, isEmpty);
+      expect(result.failedProviders, ['libgen']);
+      expect(result.failure, isNull);
+    });
+
+    test('a 200 interstitial cannot hide the next LibGen mirror', () async {
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          handler.resolve(Response(
+            requestOptions: options,
+            statusCode: 200,
+            data: options.uri.host == 'first.invalid'
+                ? '<title>Just a moment...</title><body>Checking browser</body>'
+                : libgenHtml,
+          ));
+        }));
+      final provider = LibgenProvider(dio: dio, mirrors: const [
+        'https://first.invalid',
+        'https://next.invalid',
+      ]);
+      final books = await provider.search(const SearchQuery(text: 'wizard'));
+      expect(books.first.title, 'A Wizard of Earthsea');
+      expect(books.first.link, startsWith('https://next.invalid/'));
+    });
+
+    test('blank pages and verification screens are not valid empty searches',
+        () async {
+      var html = '';
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          handler.resolve(Response<String>(
+              requestOptions: options, statusCode: 200, data: html));
+        }));
+      const mirrors = ['https://mirror.invalid'];
+      final manager = SearchManager(providers: [
+        LibgenProvider(dio: dio, mirrors: mirrors),
+        ZlibraryProvider(dio: dio, mirrors: mirrors),
+        WelibProvider(dio: dio, mirrors: mirrors),
+      ]);
+      await manager.enableAllProviders();
+      Future<SearchManagerResult> run() =>
+          manager.search(const SearchQuery(text: 'Hugo'));
+      expect((await run()).failure?.type, NetworkErrorType.searchUnavailable);
+      html = '<title>Just a moment...</title><body>Checking browser</body>';
+      expect((await run()).failure?.type, NetworkErrorType.searchUnavailable);
+      html = '<body>No results found</body>';
+      final empty = await run();
+      expect(empty.books, isEmpty);
+      expect(empty.failure, isNull);
+      expect(empty.failedProviders, isEmpty);
+    });
+
+    test('Open Library only runs after explicit selection', () async {
+      final open = _FakeProvider('openLibrary', [
+        BookData(
+            title: 'Hugo',
+            link: 'https://openlibrary.org/works/OL1W',
+            md5: 'OL1W'),
+      ]);
+      final manager = SearchManager(providers: [
+        _FakeProvider('libgen', [], error: const HandshakeException()),
+        open,
+      ]);
+      await manager.enableAllProviders();
+      await manager.setProviderEnabled(SearchProviderId.openLibrary, true);
+      final result = await manager.search(const SearchQuery(text: 'Hugo'));
+      expect(open.calls, 0);
+      expect(result.failure?.type, NetworkErrorType.sslError);
+      final manual = await manager.search(const SearchQuery(
+          text: 'Hugo', source: SearchProviderId.openLibrary));
+      expect(open.calls, 1);
+      expect(manual.books.single.title, 'Hugo');
+      expect(manual.failure, isNull);
+    });
+
     test('an explicit source searches only that provider', () async {
       final libgen = _FakeProvider('libgen', [
         BookData(title: 'Libgen result', link: 'https://l/md5/1', md5: 'l1'),

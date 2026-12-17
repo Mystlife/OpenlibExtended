@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 // Project imports:
 import 'package:openlib/services/annas_archieve.dart';
+import 'package:openlib/services/network_error.dart';
 import 'package:openlib/services/search_manager.dart';
 import 'package:openlib/l10n/app_localizations.dart';
 import 'package:openlib/state/state.dart';
@@ -39,6 +40,46 @@ Future<List<BookData>> fakeSearch(SearchPageKey key) async {
 }
 
 void main() {
+  testWidgets('French TLS error offers an explicit catalogue search',
+      (tester) async {
+    tester.view.physicalSize = const Size(375, 667);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final requests = <SearchPageKey>[];
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        searchProvider.overrideWith((ref, key) async {
+          requests.add(key);
+          if (key.source == null) throw NetworkError.secureConnectionFailed();
+          return fakePage(1, source: 'Open Library');
+        }),
+      ],
+      child: const MaterialApp(
+        locale: Locale('fr'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: ResultPage(searchQuery: 'Les Misérables'),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Échec de la connexion sécurisée'), findsOneWidget);
+    expect(requests, [const SearchPageKey('Les Misérables', 1)]);
+    final button = find.text('Rechercher sur Open Library');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(
+        requests.last,
+        const SearchPageKey('Les Misérables', 1,
+            source: SearchProviderId.openLibrary));
+    expect(find.text('Book 1-0'), findsOneWidget);
+    expect(find.textContaining('dans le navigateur'), findsOneWidget);
+    expect(find.byIcon(Icons.open_in_new_rounded), findsWidgets);
+    expect(find.text('Éditeur: Inconnu'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   Future<void> pumpResults(WidgetTester tester, {double height = 600}) async {
     await tester.pumpWidget(ProviderScope(
       overrides: [

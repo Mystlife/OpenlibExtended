@@ -56,6 +56,12 @@
   "@noDescriptionAvailable": {
     "description": "Shown when the book source has no description"
   },
+  "secureConnectionFailed": "Échec de la connexion sécurisée",
+  "secureConnectionHint": "Impossible de vérifier l’identité du site. Votre réseau filtre peut-être l’accès. Vérifiez la date et l’heure de votre appareil ou choisissez une autre source.",
+  "searchSourcesUnavailable": "Recherche indisponible",
+  "searchSourcesHint": "Aucune source n’a pu effectuer la recherche. Vérifiez les miroirs activés dans les paramètres ou choisissez une autre source.",
+  "searchOpenLibrary": "Rechercher sur Open Library",
+  "openLibraryHint": "Catalogue Open Library. Touchez un titre pour ouvrir sa fiche dans le navigateur.",
   "searchSource": "Source de recherche",
   "automaticSource": "Automatique (sources activées)",
   "@@locale": "fr",

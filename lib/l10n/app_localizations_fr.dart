@@ -53,6 +53,27 @@ class AppLocalizationsFr extends AppLocalizations {
   String get noDescriptionAvailable => 'Aucune description disponible';
 
   @override
+  String get secureConnectionFailed => 'Échec de la connexion sécurisée';
+
+  @override
+  String get secureConnectionHint =>
+      'Impossible de vérifier l’identité du site. Votre réseau filtre peut-être l’accès. Vérifiez la date et l’heure de votre appareil ou choisissez une autre source.';
+
+  @override
+  String get searchSourcesUnavailable => 'Recherche indisponible';
+
+  @override
+  String get searchSourcesHint =>
+      'Aucune source n’a pu effectuer la recherche. Vérifiez les miroirs activés dans les paramètres ou choisissez une autre source.';
+
+  @override
+  String get searchOpenLibrary => 'Rechercher sur Open Library';
+
+  @override
+  String get openLibraryHint =>
+      'Catalogue Open Library. Touchez un titre pour ouvrir sa fiche dans le navigateur.';
+
+  @override
   String get searchSource => 'Source de recherche';
 
   @override

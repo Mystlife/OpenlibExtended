@@ -54,6 +54,28 @@ class AppLocalizationsRu extends AppLocalizations {
   String get noDescriptionAvailable => 'Описание отсутствует';
 
   @override
+  String get secureConnectionFailed =>
+      'Не удалось установить защищённое соединение';
+
+  @override
+  String get secureConnectionHint =>
+      'Не удалось подтвердить подлинность сайта. Возможно, ваша сеть фильтрует доступ. Проверьте дату и время на устройстве или выберите другой источник.';
+
+  @override
+  String get searchSourcesUnavailable => 'Поиск недоступен';
+
+  @override
+  String get searchSourcesHint =>
+      'Ни один источник не смог выполнить поиск. Проверьте включённые зеркала в настройках или выберите другой источник.';
+
+  @override
+  String get searchOpenLibrary => 'Искать в Open Library';
+
+  @override
+  String get openLibraryHint =>
+      'Каталог Open Library. Нажмите на название, чтобы открыть карточку книги в браузере.';
+
+  @override
   String get searchSource => 'Источник поиска';
 
   @override

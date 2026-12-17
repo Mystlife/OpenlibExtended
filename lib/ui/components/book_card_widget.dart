@@ -49,6 +49,7 @@ class BookInfoCard extends ConsumerWidget {
     this.onLongPress,
     this.md5,
     this.source,
+    this.opensExternally = false,
   });
 
   final String title;
@@ -60,6 +61,7 @@ class BookInfoCard extends ConsumerWidget {
   final VoidCallback onClick;
   final VoidCallback? onLongPress;
   final String? md5;
+  final bool opensExternally;
 
   /// Catalog name this result came from; shown as a small chip.
   final String? source;
@@ -188,7 +190,9 @@ class BookInfoCard extends ConsumerWidget {
                           const SizedBox(height: 2),
                         ],
                         Text(
-                          '${l10n.languageSetting}: ${language ?? l10n.unknown}',
+                          opensExternally
+                              ? author
+                              : '${l10n.languageSetting}: ${language ?? l10n.unknown}',
                           style: textTheme.bodySmall?.copyWith(
                             color: scheme.onSurfaceVariant,
                             fontWeight: FontWeight.w600,
@@ -220,7 +224,7 @@ class BookInfoCard extends ConsumerWidget {
                             ],
                             Expanded(
                               child: Text(
-                                author,
+                                opensExternally ? info ?? '' : author,
                                 style: textTheme.bodySmall?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                   fontWeight: FontWeight.w600,
@@ -230,6 +234,13 @@ class BookInfoCard extends ConsumerWidget {
                                 textAlign: TextAlign.end,
                               ),
                             ),
+                            if (opensExternally) ...[
+                              const SizedBox(width: 8),
+                              Icon(Icons.open_in_new_rounded,
+                                  size: 16,
+                                  color: scheme.primary,
+                                  semanticLabel: l10n.openInSite),
+                            ],
                           ],
                         ),
                       ],

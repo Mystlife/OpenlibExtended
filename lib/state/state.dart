@@ -381,16 +381,7 @@ final searchProvider = FutureProvider.family
     page: key.page,
     source: key.source,
   ));
-  final enabledCount = (await manager.enabledProviders()).length;
-  if (result.books.isEmpty &&
-      result.failedProviders.length == enabledCount &&
-      enabledCount > 0) {
-    // Every enabled provider failed: surface a real error. One failing
-    // provider with others merely finding nothing is NOT an error - an
-    // empty result from a working source is a valid "no matches".
-    throw Exception('All search sources are unreachable: '
-        '${result.failedProviders.join(', ')}');
-  }
+  if (result.failure != null) throw result.failure!;
   return result.books;
 });
 

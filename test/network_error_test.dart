@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dio/dio.dart';
 import 'package:openlib/services/network_error.dart';
@@ -6,6 +8,36 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('NetworkError Tests', () {
+    test('TLS failures retain their type without exposing the search',
+        () async {
+      final request = RequestOptions(path: 'https://test.invalid/s/private');
+      for (final failure in [
+        const HandshakeException('CERTIFICATE_VERIFY_FAILED'),
+        DioException(
+          requestOptions: request,
+          type: DioExceptionType.badCertificate,
+        ),
+        for (final type in [
+          DioExceptionType.unknown,
+          DioExceptionType.connectionError
+        ])
+          DioException(
+            requestOptions: request,
+            type: type,
+            error: const HandshakeException('CERTIFICATE_VERIFY_FAILED'),
+          ),
+      ]) {
+        for (final error in [
+          NetworkError.fromException(failure),
+          await NetworkError.fromExceptionAsync(failure),
+        ]) {
+          expect(error.type, NetworkErrorType.sslError);
+          expect(error.blockedUrl, isNull);
+          expect(error.userMessage, isNot(contains('private')));
+        }
+      }
+    });
+
     test('a bare HTTP 403 is a refusal, not a DDoS challenge', () {
       // A bare 403 (Anna's Archive download mirrors answer "Link expired
       // or invalid..." like this) must not promise the user a captcha

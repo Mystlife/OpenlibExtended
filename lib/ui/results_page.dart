@@ -1,12 +1,16 @@
+import 'dart:async';
+
 // Flutter imports:
 import 'package:flutter/material.dart';
 import 'package:openlib/l10n/app_localizations.dart';
 
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 // Project imports:
 import 'package:openlib/services/annas_archieve.dart' show BookData;
+import 'package:openlib/services/instance_manager.dart';
 import 'package:openlib/services/search_manager.dart';
 import 'package:openlib/services/network_error.dart';
 import 'package:openlib/state/state.dart' as app_state;
@@ -158,10 +162,26 @@ class _ResultPageState extends ConsumerState<_SourceResultPage> {
     _loadNextPage();
   }
 
+  Future<void> _openWork(String link) async {
+    try {
+      if (await launchUrl(Uri.parse(link),
+          mode: LaunchMode.externalApplication)) {
+        return;
+      }
+    } on Exception {
+      // Some platforms throw when no browser can open the URL.
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(AppLocalizations.of(context).openLinkFailed)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
+    final openLibrary = widget.source == SearchProviderId.openLibrary;
     // Page 1 is watched so a fresh query rebuilds everything; deeper
     // pages are read on demand by the pager.
     final firstPage = ref.watch(app_state.searchProvider(
@@ -199,6 +219,9 @@ class _ResultPageState extends ConsumerState<_SourceResultPage> {
                     value: SearchProviderId.zlibrary, child: Text('Z-Library')),
                 const DropdownMenuItem(
                     value: SearchProviderId.welib, child: Text('WeLib')),
+                const DropdownMenuItem(
+                    value: SearchProviderId.openLibrary,
+                    child: Text('Open Library')),
               ],
               onChanged: widget.onSourceChanged,
             ),
@@ -224,7 +247,9 @@ class _ResultPageState extends ConsumerState<_SourceResultPage> {
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
                               child: Text(
-                                l10n.searchingOn(_books.first.source!),
+                                openLibrary
+                                    ? l10n.openLibraryHint
+                                    : l10n.searchingOn(_books.first.source!),
                                 style: Theme.of(context)
                                     .textTheme
                                     .bodySmall
@@ -245,13 +270,19 @@ class _ResultPageState extends ConsumerState<_SourceResultPage> {
                       return BookInfoCard(
                         title: i.title,
                         author: i.author ?? l10n.unknown,
-                        publisher: i.publisher ?? l10n.unknown,
+                        publisher:
+                            i.publisher ?? (openLibrary ? '' : l10n.unknown),
                         thumbnail: i.thumbnail ?? '',
                         info: i.info ?? '',
                         link: i.link,
-                        md5: i.md5,
+                        md5: openLibrary ? null : i.md5,
+                        opensExternally: openLibrary,
                         source: i.source,
                         onClick: () {
+                          if (openLibrary) {
+                            unawaited(_openWork(i.link));
+                            return;
+                          }
                           Navigator.push(
                             context,
                             MaterialPageRoute(
@@ -286,7 +317,7 @@ class _ResultPageState extends ConsumerState<_SourceResultPage> {
                                                     as NetworkError
                                                 : NetworkError.fromException(
                                                     _paginationError!))
-                                            .userMessage,
+                                            .titleFor(l10n),
                                         style: TextStyle(
                                           color: scheme.onSurface,
                                           fontSize: 13,
@@ -349,7 +380,21 @@ class _ResultPageState extends ConsumerState<_SourceResultPage> {
           return CustomErrorWidget(
             error: error,
             stackTrace: stackTrace,
+            recoveryAction: openLibrary
+                ? null
+                : TextButton.icon(
+                    icon: const Icon(Icons.search_rounded),
+                    label: Text(l10n.searchOpenLibrary),
+                    onPressed: () =>
+                        widget.onSourceChanged(SearchProviderId.openLibrary),
+                  ),
             onRefresh: () {
+              if (!openLibrary &&
+                  error is NetworkError &&
+                  error.type == NetworkErrorType.searchUnavailable) {
+                // The next search joins the shared refresh immediately.
+                unawaited(InstanceManager().retryMissingCatalogue());
+              }
               setState(() {
                 _books.clear();
                 _loadedPages = 0;
@@ -376,15 +421,14 @@ class _ResultPageState extends ConsumerState<_SourceResultPage> {
                   children: [
                     TitleText(l10n.results),
                     const SizedBox(height: 2),
-                    // The chain tries LibGen, then Z-Library, then
-                    // Anna's Archive - an empty page is not the end.
-                    Text(
-                      l10n.tryingNextSource,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
-                          ),
-                    ),
+                    if (widget.source == null)
+                      Text(
+                        l10n.tryingNextSource,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
                   ],
                 ),
               ),

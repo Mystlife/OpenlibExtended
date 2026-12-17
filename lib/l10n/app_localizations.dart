@@ -186,6 +186,42 @@ abstract class AppLocalizations {
   /// **'No description available'**
   String get noDescriptionAvailable;
 
+  /// Title when TLS validation fails for the requested host
+  ///
+  /// In en, this message translates to:
+  /// **'Secure connection failed'**
+  String get secureConnectionFailed;
+
+  /// Advice when the server could not establish a trusted connection
+  ///
+  /// In en, this message translates to:
+  /// **'The site’s identity could not be verified. Your network may be filtering access. Check the date and time on your device or choose another source.'**
+  String get secureConnectionHint;
+
+  /// Title when every selected source failed to answer
+  ///
+  /// In en, this message translates to:
+  /// **'Search unavailable'**
+  String get searchSourcesUnavailable;
+
+  /// Recovery options when no search mirror could answer
+  ///
+  /// In en, this message translates to:
+  /// **'No source could complete the search. Check which mirrors are enabled in Settings or choose another source.'**
+  String get searchSourcesHint;
+
+  /// Button to repeat this search in the Open Library catalogue
+  ///
+  /// In en, this message translates to:
+  /// **'Search Open Library'**
+  String get searchOpenLibrary;
+
+  /// Explains that Open Library records open in the external browser
+  ///
+  /// In en, this message translates to:
+  /// **'Open Library catalogue. Tap a title to open its record in your browser.'**
+  String get openLibraryHint;
+
   /// Label for choosing a search catalog on the results page
   ///
   /// In en, this message translates to:

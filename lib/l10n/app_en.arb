@@ -56,6 +56,30 @@
   "@noDescriptionAvailable": {
     "description": "Shown when the book source has no description"
   },
+  "secureConnectionFailed": "Secure connection failed",
+  "@secureConnectionFailed": {
+    "description": "Title when TLS validation fails for the requested host"
+  },
+  "secureConnectionHint": "The site’s identity could not be verified. Your network may be filtering access. Check the date and time on your device or choose another source.",
+  "@secureConnectionHint": {
+    "description": "Advice when the server could not establish a trusted connection"
+  },
+  "searchSourcesUnavailable": "Search unavailable",
+  "@searchSourcesUnavailable": {
+    "description": "Title when every selected source failed to answer"
+  },
+  "searchSourcesHint": "No source could complete the search. Check which mirrors are enabled in Settings or choose another source.",
+  "@searchSourcesHint": {
+    "description": "Recovery options when no search mirror could answer"
+  },
+  "searchOpenLibrary": "Search Open Library",
+  "@searchOpenLibrary": {
+    "description": "Button to repeat this search in the Open Library catalogue"
+  },
+  "openLibraryHint": "Open Library catalogue. Tap a title to open its record in your browser.",
+  "@openLibraryHint": {
+    "description": "Explains that Open Library records open in the external browser"
+  },
   "searchSource": "Search source",
   "@searchSource": {
     "description": "Label for choosing a search catalog on the results page"

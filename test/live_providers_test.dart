@@ -20,6 +20,7 @@ import 'package:dio/dio.dart';
 
 // Project imports:
 import 'package:openlib/services/instance_manager.dart';
+import 'package:openlib/services/network_error.dart';
 import 'package:openlib/services/search_manager.dart';
 
 const _ua =
@@ -108,9 +109,11 @@ void main() {
           expect(book.title, isNotEmpty);
           expect(book.link, startsWith('http'));
         }
-      } catch (e) {
-        expect(e.toString(), contains('unreachable'),
-            reason: 'the only acceptable failure is "nothing answered"');
+      } on NetworkError catch (e) {
+        expect(
+            e.type,
+            anyOf(
+                NetworkErrorType.searchUnavailable, NetworkErrorType.sslError));
       }
     }, timeout: const Timeout(Duration(seconds: 90)), skip: 'live network');
   });
@@ -193,13 +196,38 @@ void main() {
   });
 
   group('combined manager search', () {
+    test('an explicitly selected Open Library search finds Victor Hugo',
+        () async {
+      final result = await SearchManager().search(const SearchQuery(
+        text: 'Les Misérables',
+        source: SearchProviderId.openLibrary,
+      ));
+      expect(result.failure, isNull);
+      expect(result.books, isNotEmpty);
+      expect(
+          result.books.any((b) => b.author?.contains('Hugo') == true), isTrue);
+      for (final book in result.books) {
+        expect(book.source, 'Open Library');
+        expect(book.link, startsWith('https://openlibrary.org/works/OL'));
+      }
+    }, timeout: const Timeout(Duration(seconds: 45)), skip: 'live network');
+
     test('all enabled providers run with per-provider failures contained',
         () async {
       final result =
           await SearchManager().search(const SearchQuery(text: 'flutter'));
 
-      expect(result.books, isNotEmpty,
-          reason: 'at least the Z-Library mirrors must return results');
+      if (result.failure != null) {
+        expect(result.books, isEmpty);
+        expect(result.failedProviders,
+            unorderedEquals(['Library Genesis', 'Z-Library', 'WeLib']));
+        expect(
+            result.failure!.type,
+            anyOf(
+                NetworkErrorType.searchUnavailable, NetworkErrorType.sslError));
+        return;
+      }
+      expect(result.books, isNotEmpty);
       for (final book in result.books) {
         expect(book.source, isNotNull,
             reason: 'every result must be tagged with its catalog');

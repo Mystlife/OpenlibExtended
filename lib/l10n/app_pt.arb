@@ -56,6 +56,12 @@
   "@noDescriptionAvailable": {
     "description": "Shown when the book source has no description"
   },
+  "secureConnectionFailed": "Falha na conexão segura",
+  "secureConnectionHint": "Não foi possível verificar a identidade do site. A rede pode estar filtrando o acesso. Verifique a data e a hora do dispositivo ou escolha outra fonte.",
+  "searchSourcesUnavailable": "Pesquisa indisponível",
+  "searchSourcesHint": "Nenhuma fonte conseguiu concluir a pesquisa. Verifique os espelhos ativos nas configurações ou escolha outra fonte.",
+  "searchOpenLibrary": "Pesquisar na Open Library",
+  "openLibraryHint": "Catálogo da Open Library. Toque em um título para abrir a ficha no navegador.",
   "searchSource": "Fonte de busca",
   "automaticSource": "Automático (fontes ativadas)",
   "@@locale": "pt",

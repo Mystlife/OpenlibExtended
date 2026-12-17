@@ -54,6 +54,27 @@ class AppLocalizationsEs extends AppLocalizations {
   String get noDescriptionAvailable => 'No hay descripción disponible';
 
   @override
+  String get secureConnectionFailed => 'Error de conexión segura';
+
+  @override
+  String get secureConnectionHint =>
+      'No se pudo verificar la identidad del sitio. Es posible que la red filtre el acceso. Comprueba la fecha y la hora del dispositivo o elige otra fuente.';
+
+  @override
+  String get searchSourcesUnavailable => 'Búsqueda no disponible';
+
+  @override
+  String get searchSourcesHint =>
+      'Ninguna fuente pudo completar la búsqueda. Comprueba los servidores activos en Ajustes o elige otra fuente.';
+
+  @override
+  String get searchOpenLibrary => 'Buscar en Open Library';
+
+  @override
+  String get openLibraryHint =>
+      'Catálogo de Open Library. Toca un título para abrir su ficha en el navegador.';
+
+  @override
   String get searchSource => 'Fuente de búsqueda';
 
   @override

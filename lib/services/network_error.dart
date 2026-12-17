@@ -20,6 +20,7 @@ enum NetworkErrorType {
   forbidden,
   rateLimited,
   sslError,
+  searchUnavailable,
   dnsError,
   unknown,
 }
@@ -45,6 +46,28 @@ class NetworkError implements Exception {
   @override
   String toString() => "NetworkError.${type.name}";
 
+  factory NetworkError.searchUnavailable() => NetworkError(
+        type: NetworkErrorType.searchUnavailable,
+        userMessage: 'Search sources unavailable',
+        solution: 'Check enabled mirrors in Settings or select another source.',
+      );
+
+  /// Dio wraps native TLS failures in connectionError or unknown, depending
+  /// on the adapter. Never offer browser verification for a TLS failure.
+  static bool isTlsFailure(Object? error) =>
+      error is TlsException ||
+      (error is DioException &&
+          (error.type == DioExceptionType.badCertificate ||
+              error.error is TlsException)) ||
+      (error is NetworkError && error.type == NetworkErrorType.sslError);
+
+  factory NetworkError.secureConnectionFailed() => NetworkError(
+        type: NetworkErrorType.sslError,
+        userMessage: 'Secure connection failed',
+        solution: 'The site could not be verified. Your network may be '
+            'filtering it. Check your device clock or select another source.',
+      );
+
   // Factory to create error from exception - performs additional diagnostics
   static Future<NetworkError> fromExceptionAsync(dynamic error,
       {String? responseBody, String? targetHost}) async {
@@ -55,6 +78,7 @@ class NetworkError implements Exception {
     // which stripped the type and the blockedUrl - and silently disabled
     // the webview capture that [searchBooks] and [bookInfo] gate on it.
     if (error is NetworkError) return error;
+    if (isTlsFailure(error)) return NetworkError.secureConnectionFailed();
 
     // Log technical details for debugging
     logger.error(
@@ -81,17 +105,6 @@ class NetworkError implements Exception {
     // Handle SocketException (no internet)
     if (error is SocketException) {
       return _diagnoseSocketException(error, logger);
-    }
-
-    // Handle HandshakeException (SSL/TLS issues)
-    if (error is HandshakeException) {
-      return NetworkError(
-        type: NetworkErrorType.sslError,
-        userMessage: "Secure connection failed",
-        solution:
-            "Your network may be blocking secure connections. Try using a VPN or different network.",
-        technicalDetails: error.message,
-      );
     }
 
     // Handle string-based socket exception marker
@@ -121,6 +134,8 @@ class NetworkError implements Exception {
 
   // Synchronous version for backward compatibility
   static NetworkError fromException(dynamic error, {String? responseBody}) {
+    if (error is NetworkError) return error;
+    if (isTlsFailure(error)) return NetworkError.secureConnectionFailed();
     final logger = AppLogger();
 
     // Log technical details for debugging
@@ -153,17 +168,6 @@ class NetworkError implements Exception {
     // Handle SocketException (no internet)
     if (error is SocketException) {
       return _diagnoseSocketException(error, logger);
-    }
-
-    // Handle HandshakeException (SSL/TLS issues)
-    if (error is HandshakeException) {
-      return NetworkError(
-        type: NetworkErrorType.sslError,
-        userMessage: "Secure connection failed",
-        solution:
-            "Your network may be blocking secure connections. Try using a VPN or different network.",
-        technicalDetails: error.message,
-      );
     }
 
     // Handle string-based socket exception marker
